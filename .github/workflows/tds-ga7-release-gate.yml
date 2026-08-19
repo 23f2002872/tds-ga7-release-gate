@@ -1,0 +1,64 @@
+name: "TDS GA7 Release Gate"
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  GATE_URL: "https://tds-roe-solver-api-t12026.onrender.com/ga7/23f2002872%40ds.study.iitm.ac.in/release-gate"
+
+jobs:
+  test-release-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: "TDS identity: 23f2002872@ds.study.iitm.ac.in"
+        run: echo "Verifying identity for 23f2002872@ds.study.iitm.ac.in"
+
+      - name: "Wake hosted service (free tier cold start)"
+        run: |
+          curl -s -o /dev/null --retry 8 --retry-all-errors --retry-delay 10 --max-time 180 \
+            "https://tds-roe-solver-api-t12026.onrender.com/" || true
+
+      - name: "Safe payload must promote"
+        run: |
+          RESP=$(curl -sS --retry 8 --retry-all-errors --retry-delay 10 --max-time 180 \
+            -X POST "$GATE_URL" -H "Content-Type: application/json" \
+            -d '{"target":"preview","event":"pull_request","ref":"refs/heads/feature","workflow":{"trigger":"pull_request","permissions":{"contents":"read","packages":"write","id-token":"none"},"testsPassed":true,"matrixComplete":true,"failFast":false,"actions":[{"owner":"actions","name":"checkout","ref":"v4"},{"owner":"docker","name":"build-push-action","ref":"263435318d21b8e681c14492fe198d362a7d2c83"}]},"image":{"multiStage":true,"runsAsRoot":false,"secretMode":"buildkit","criticalVulnerabilities":0,"digestPinned":true}}')
+          echo "$RESP"
+          echo "$RESP" | grep -q '"decision":"promote"'
+          echo "$RESP" | grep -q '"violations":\[\]'
+
+      - name: "Production safe payload must promote"
+        run: |
+          RESP=$(curl -sS --retry 8 --retry-all-errors --retry-delay 10 --max-time 180 \
+            -X POST "$GATE_URL" -H "Content-Type: application/json" \
+            -d '{"target":"production","event":"push","ref":"refs/heads/main","workflow":{"trigger":"push","permissions":{"contents":"read","packages":"write","id-token":"none"},"testsPassed":true,"matrixComplete":true,"failFast":false,"environmentApproval":true,"actions":[{"owner":"actions","name":"checkout","ref":"v4"}]},"image":{"multiStage":true,"runsAsRoot":false,"secretMode":"none","criticalVulnerabilities":0,"digestPinned":true}}')
+          echo "$RESP"
+          echo "$RESP" | grep -q '"decision":"promote"'
+
+      - name: "Multi-failure payload must block with every code"
+        run: |
+          RESP=$(curl -sS --retry 8 --retry-all-errors --retry-delay 10 --max-time 180 \
+            -X POST "$GATE_URL" -H "Content-Type: application/json" \
+            -d '{"target":"production","event":"pull_request","ref":"refs/heads/dev","workflow":{"trigger":"pull_request_target","permissions":{"contents":"write","packages":"write","id-token":"write","deployments":"write"},"testsPassed":false,"matrixComplete":false,"failFast":true,"actions":[{"owner":"thirdparty","name":"deploy","ref":"v1"}]},"image":{"multiStage":false,"runsAsRoot":true,"secretMode":"arg","criticalVulnerabilities":7,"digestPinned":false}}')
+          echo "$RESP"
+          echo "$RESP" | grep -q '"decision":"block"'
+          for CODE in EXCESS_PERMISSION UNSAFE_PR_TRIGGER TESTS_INCOMPLETE MUTABLE_ACTION \
+                      SINGLE_STAGE_IMAGE ROOT_RUNTIME SECRET_IN_LAYER CRITICAL_CVE \
+                      UNPINNED_IMAGE INVALID_PRODUCTION_REF APPROVAL_REQUIRED; do
+            echo "$RESP" | grep -q "$CODE" || { echo "missing $CODE"; exit 1; }
+          done
+          echo "All 11 violation codes present."
+
+      - name: "Uppercase SHA is a mutable action"
+        run: |
+          RESP=$(curl -sS --retry 8 --retry-all-errors --retry-delay 10 --max-time 180 \
+            -X POST "$GATE_URL" -H "Content-Type: application/json" \
+            -d '{"target":"preview","event":"pull_request","ref":"refs/heads/feature","workflow":{"trigger":"pull_request","permissions":{"contents":"read","packages":"write","id-token":"none"},"testsPassed":true,"matrixComplete":true,"failFast":false,"actions":[{"owner":"docker","name":"login-action","ref":"263435318D21B8E681C14492FE198D362A7D2C83"}]},"image":{"multiStage":true,"runsAsRoot":false,"secretMode":"none","criticalVulnerabilities":0,"digestPinned":true}}')
+          echo "$RESP"
+          echo "$RESP" | grep -q '"decision":"block"'
+          echo "$RESP" | grep -q 'MUTABLE_ACTION'
